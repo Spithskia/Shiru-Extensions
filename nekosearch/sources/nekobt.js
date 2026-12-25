@@ -1,6 +1,6 @@
 import AbstractSource from './abstract.js'
 
-const QUALITIES = ['2160', '1080', '720', '540', '480']
+const QUALITIES = ['2160', '1440', '1080', '720', '576', '540', '480']
 
 export default new class nekoBT extends AbstractSource {
   url = atob('aHR0cHM6Ly9uZWtvYnQudG8vYXBpL3Yx')
@@ -22,21 +22,22 @@ export default new class nekoBT extends AbstractSource {
       if (exclusions?.length && exclusions.some(exclusion => title.includes(exclusion.toLowerCase()))) return false
       if (excludeDual && torrent.audio_lang?.split(',').filter(Boolean).length > 1) return false
       return !(resolution && QUALITIES.filter(quality => quality !== resolution).some(quality => {
-        const pattern = new RegExp(`(?:^|[^a-z0-9])(?:(?:\\d{3,4}\\s*[x\\u00d7]\\s*|(?:full)?hd\\s*)?${quality}[pi](?:\\d{2})?|\\d{3,4}\\s*[x\\u00d7]\\s*${quality})(?=$|[^a-z0-9])|[\\[(]\\s*${quality}\\s*[\\])]`)
-        return pattern.test(title) || (quality === '2160' && /(?:^|[^a-z0-9])(?:4k|uhd)(?=$|[^a-z0-9])/.test(title))
+        const pattern = new RegExp(`(?:^|\\D)${quality}[pi]|\\d\\s*[x\\u00d7]\\s*${quality}(?!\\d)|[\\[(]\\s*${quality}\\s*[\\])]`)
+        return pattern.test(title) || (quality === '2160' && !title.includes(`${resolution}p`) && /(?:^|[^a-z0-9])(?:4k|uhd)(?=$|[^a-z0-9])/.test(title))
       }))
     })
   }
 
   /**
-   * @param {string} mediaId
+   * @param {string|undefined} mediaId
    * @param {{ episode_ids?: string }} opts
    * @returns {URLSearchParams}
    */
   #buildQuery(mediaId, { episode_ids} = {}) {
     const sub_lang = this.settings.subtitleLanguage?.join(',') || undefined
     const audio_lang = this.settings.audioLanguage?.join(',') || undefined
-    const params = new URLSearchParams({ media_id: mediaId, sort_by: 'seeders', limit: '100' })
+    const params = new URLSearchParams({ sort_by: 'seeders', limit: '100' })
+    if (mediaId) params.set('media_id', mediaId)
     if (episode_ids?.length) params.set('episode_ids', episode_ids)
     if (sub_lang) {
       params.set('sub_lang', sub_lang)
@@ -48,10 +49,10 @@ export default new class nekoBT extends AbstractSource {
 
   /**
    * @param {import('./types.d.ts').nekoBTTorrent} torrent
-   * @param {{ highAccuracy?: boolean }} opts
+   * @param {{ highAccuracy?: boolean, movieId?: string }} opts
    * @returns {import('../').TorrentResult}
    */
-  #map(torrent, { highAccuracy } = {}) {
+  #map(torrent, { highAccuracy, movieId } = {}) {
     const audioLanguages = torrent.audio_lang?.split(',').filter(Boolean) ?? []
     const title = torrent.title ?? torrent.auto_title?.replace(/\s*\{Tags:[^}]*}/g, '')
     return {
@@ -70,7 +71,7 @@ export default new class nekoBT extends AbstractSource {
       sub_lang: torrent.sub_lang?.split(',').map(language => language.trim()).filter(Boolean) ?? [],
       audio_lang: audioLanguages,
       dual_audio: audioLanguages.length > 1,
-      accuracy: highAccuracy && (torrent.media_episode_ids ?? []).length === 1 ? 'high' : torrent.batch ? 'medium' : 'low',
+      accuracy: (highAccuracy && (torrent.media_episode_ids ?? []).length === 1) || (movieId && torrent.media_id === movieId && !torrent.batch) ? 'high' : torrent.batch ? 'medium' : 'low',
       type: torrent.batch && (torrent.media_episode_ids ?? []).length > 1 ? 'batch' : undefined,
       date: new Date(Number(torrent.uploaded_at))
     }
@@ -144,7 +145,7 @@ export default new class nekoBT extends AbstractSource {
     if (myanimelistId) return `mal-${myanimelistId}`
 
     for (const title of titles.slice(0, 6)) {
-      const res = await fetch(`${url}/media/search?${new URLSearchParams({ query: title, limit: '50' })}`)
+      const res = await fetch(`${url}/media/search?${new URLSearchParams({ query: title, limit: '5' })}`)
       if (!res.ok) throw new Error(`Failed to query nekoBT: HTTP ${res.status} ${res.statusText}`)
       /** @type {import('./types.d.ts').nekoBTSearch} */
       const data = await res.json()
@@ -156,13 +157,18 @@ export default new class nekoBT extends AbstractSource {
   }
 
   /**
-   * @param {string} mediaId
+   * @param {string|undefined} mediaId
    * @param {{ resolution?: string, exclusions?: string[], episode_ids?: string, highAccuracy?: boolean }} opts
    * @returns {Promise<NonNullable<import('./types.d.ts').nekoBT['data']>>}
    */
   async #query(mediaId, opts = {}) {
     const params = this.#buildQuery(mediaId, opts)
-    const res = await fetch(`${this.url}/torrents/search?${params}`)
+    let res = await fetch(`${this.url}/torrents/search?${params}`)
+    if (res.status >= 500 && mediaId?.startsWith('tvdb_show-')) {
+      params.delete('media_id')
+      params.set('tvdbid', mediaId.replace('tvdb_show-', ''))
+      res = await fetch(`${this.url}/torrents/search?${params}`)
+    }
     if (!res.ok) {
       const error = await res.json().catch(() => null)
       throw new Error(`Failed to query source for results: HTTP ${res.status} ${res.statusText}${error?.message ? ` - ${error.message}` : ''}`)
@@ -174,14 +180,16 @@ export default new class nekoBT extends AbstractSource {
   }
 
   /** @type {import('../').SearchFunction} */
-  async single({ anilistId, anidbAid, media, tvdbAid, tvdbEid, mvdbAid, imdbAid, season, absoluteEpisode, episode, titles, resolution, exclusions }) {
-    const _media = await this.#resolveMediaId(this.url, tvdbAid, mvdbAid, anidbAid, imdbAid, anilistId, media?.idMal, tvdbEid ? [] : titles)
+  async single({ anilistId, anidbAid, media, mappingsA, mappingsE, tvdbAid, tvdbEid, mvdbAid, imdbAid, season, absoluteEpisode, episode, titles, resolution, exclusions }) {
+    const _media = await this.#resolveMediaId(this.url, tvdbAid, (mappingsA?.type ?? 'MOVIE') === 'MOVIE' ? mvdbAid : undefined, anidbAid, imdbAid, anilistId, media?.idMal, tvdbEid ? [] : titles)
     if (!_media) return []
     let data = await this.#query(_media)
-    if (!tvdbEid && !data.results.length && _media.includes('-') && titles?.length) {
+    let foundById = _media.includes('-')
+    if (!tvdbEid && !data.results.length && foundById && titles?.length) {
       const titleMedia = await this.#resolveMediaId(this.url, undefined, undefined, undefined, undefined, undefined, undefined, titles)
       if (!titleMedia) return []
       data = await this.#query(titleMedia)
+      foundById = false
     }
     if (!data.media && data.results.length) {
       const mediaIds = [...new Set(data.results.map(torrent => torrent.media_id))]
@@ -194,13 +202,15 @@ export default new class nekoBT extends AbstractSource {
     const wholeSeason = mappings.length === 1 && mappings[0].season != null
       && mappings[0].src_start === 1 && mappings[0].dst_start === 1
       && data.media.anilist.entries.filter(entry => entry.season === mappings[0].season).length === 1
-    const match = this.#resolveEpisodeId(episodes, tvdbEid, season, absoluteEpisode, episode, mappings, wholeSeason)
+    const seasonEpisode = season != null ? mappingsE?.episodeNumber : undefined
+    const match = this.#resolveEpisodeId(episodes, tvdbEid, season, seasonEpisode != null ? mappingsE.absoluteEpisodeNumber : absoluteEpisode, seasonEpisode ?? episode, mappings, wholeSeason)
     if (!match && !data.media?.id?.startsWith('m')) return []
     const highAccuracy = Boolean(match && ((tvdbEid && match.tvdbId === tvdbEid)
       || (!tvdbEid && season == null && absoluteEpisode == null && episode != null)))
-    const opts = { resolution, exclusions, highAccuracy, episode_ids: match ? String(match.id) : undefined }
+    const movieId = foundById && data.media?.id?.startsWith('m') ? data.media.id : undefined
+    const opts = { resolution, exclusions, highAccuracy, movieId, episode_ids: match ? String(match.id) : undefined }
     const outsideSearchScope = Boolean(match && data.search?.episode_ids && !data.search.episode_ids.split(',').includes(String(match.id)))
-    if (match && (data.more || outsideSearchScope)) data = await this.#query(data.media.id, opts)
+    if (match && (data.more || outsideSearchScope)) data = await this.#query(undefined, opts)
     const filtered = this.#filter(data.results, opts)
     return filtered.map(torrent => this.#map(torrent, opts))
   }
