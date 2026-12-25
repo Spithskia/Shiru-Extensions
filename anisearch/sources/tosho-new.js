@@ -1,6 +1,6 @@
 import AbstractSource from './abstract.js'
 
-const QUALITIES = ['2160', '1080', '720', '540', '480']
+const QUALITIES = ['2160', '1440', '1080', '720', '576', '540', '480']
 
 export default new class ToshoNew extends AbstractSource {
   url = atob('aHR0cHM6Ly9mZWVkLmFuaW1ldG9zaG8ubmV0L2pzb24=')
@@ -15,8 +15,8 @@ export default new class ToshoNew extends AbstractSource {
   #buildQuery({ resolution, exclusions }) {
     if (!exclusions?.length && !resolution) return ''
     const exclude = exclusions?.length ? `!("${exclusions.join('"|"')}")` : ''
-    const quality = resolution ? `!(*${QUALITIES.filter(quality => quality !== resolution).join('*|*')}*)` : ''
-    return `&qx=1&q=${exclude}${quality}`
+    const quality = resolution ? `!(${QUALITIES.filter(quality => quality !== resolution).map(quality => `*${quality}p*|*x${quality}*`).join('|')})` : ''
+    return `&qx=1&q=${encodeURIComponent(exclude + quality)}`
   }
 
   /**
@@ -69,25 +69,24 @@ export default new class ToshoNew extends AbstractSource {
 
   /** @type {import('../').SearchFunction} */
   async single({ anidbEid, resolution, exclusions }) {
-    if (!anidbEid) throw new Error('No anidbEid provided')
+    if (!anidbEid) return []
     return this.#query('?eid=' + anidbEid, { resolution, exclusions })
   }
 
   /** @type {import('../').SearchFunction} */
   async batch({ anidbAid, resolution, episodeCount, exclusions }) {
-    if (!anidbAid) throw new Error('No anidbAid provided')
-    if (episodeCount == null) throw new Error('No episodeCount provided')
-    return this.#query('?order=size-d&aid=' + anidbAid, { resolution, exclusions, episodeCount }, true)
+    if (!anidbAid || episodeCount == null) return []
+    return this.#query('?order=size-d&limit=100&aid=' + anidbAid, { resolution, exclusions, episodeCount }, true)
   }
 
   /** @type {import('../').SearchFunction} */
   async movie({ anidbAid, resolution, exclusions }) {
-    if (!anidbAid) throw new Error('No anidbAid provided')
-    return this.#query('?aid=' + anidbAid, { resolution, exclusions })
+    if (!anidbAid) return []
+    return this.#query('?limit=100&aid=' + anidbAid, { resolution, exclusions })
   }
 
   /** @returns {Promise<boolean>} */
   async validate() {
-    return (await fetch(this.url))?.ok
+    return (await fetch(this.url + '?limit=1'))?.ok
   }
 }()
