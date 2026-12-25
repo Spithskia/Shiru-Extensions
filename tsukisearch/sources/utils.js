@@ -18,6 +18,8 @@ const TTL_MS = 60 * 24 * 60 * 60 * 1_000 // 60 days
 const persistCache = debounce(async () => set('tsukiMedia', Object.fromEntries(mediaCache)), 3_000)
 /** @type {Map<string, MediaCacheEntry>} Keyed by TsukiHime media ID e.g. '243' */
 const mediaCache = new Map()
+/** @type {Map<string, Promise<string|null>>} */
+const pendingLookups = new Map()
 
 /**
  * @param {Function} fn
@@ -121,6 +123,18 @@ export async function resolveMediaId(url, id, type) {
   const cached = findCached(id, type)
   if (cached) return cached.tsukiId
 
+  const key = `${type}/${id}`
+  if (!pendingLookups.has(key)) pendingLookups.set(key, fetchMediaId(url, id, type).finally(() => pendingLookups.delete(key)))
+  return pendingLookups.get(key)
+}
+
+/**
+ * @param {string} url
+ * @param {number} id
+ * @param {'anidb'|'anilist'|'mal'} type
+ * @returns {Promise<string|null>}
+ */
+async function fetchMediaId(url, id, type) {
   const res = await _fetch(`${url}/animes/${type}/${id}`)
   if (!res.ok) {
     if (res.status === 404) return null
@@ -178,5 +192,6 @@ export const _fetch = async (url, retries = 6) => {
     } catch (err) {
       if (attempt === retries - 1) throw err
     }
+    await new Promise(resolve => setTimeout(resolve, 250 * (attempt + 1)))
   }
 }
